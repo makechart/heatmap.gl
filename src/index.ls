@@ -175,13 +175,22 @@ uniform vec4 empty;
 in vec2 uv;
 out vec4 o;
 void main() {
-  vec2 q = vec2(mix(win.x, win.z, uv.x), mix(win.y, win.w, 1.0 - uv.y));
+  // 以裝置像素計算 ( 左上為原點 ), 格子邊界取整到像素, 間距才會每格一樣寬, 不會有的有縫有的沒有
+  vec2 pix = vec2(gl_FragCoord.x - 0.5, size.y - gl_FragCoord.y - 0.5);
+  vec2 cpx = size / (win.zw - win.xy);
+  vec2 q = win.xy + (pix + 0.5) / cpx;
   if(q.x < 0.0 || q.y < 0.0 || q.x >= float(n.x) || q.y >= float(n.y)) { o = vec4(0.0); return; }
   ivec2 c = ivec2(floor(q));
-  vec2 cpx = size / (win.zw - win.xy);
-  vec2 d = min(fract(q), 1.0 - fract(q)) * cpx;
-  vec2 g = vec2(cpx.x >= gap * 4.0 ? gap * 0.5 : 0.0, cpx.y >= gap * 4.0 ? gap * 0.5 : 0.0);
-  if(d.x < g.x || d.y < g.y) { o = vec4(0.0); return; }
+  if(gap > 0.0) {
+    vec2 e0 = floor((vec2(c) - win.xy) * cpx + 0.5);
+    vec2 e1 = floor((vec2(c) + 1.0 - win.xy) * cpx + 0.5);
+    float gw = max(1.0, floor(gap + 0.5));
+    float h0 = floor(gw * 0.5);
+    float h1 = gw - h0;
+    bool gx = cpx.x >= gap * 4.0 && (pix.x < e0.x + h0 || pix.x >= e1.x - h1);
+    bool gy = cpx.y >= gap * 4.0 && (pix.y < e0.y + h0 || pix.y >= e1.y - h1);
+    if(gx || gy) { o = vec4(0.0); return; }
+  }
   int i = c.y * n.x + c.x;
   ivec2 p = ivec2(i % tw, i / tw);
   float t = texelFetch(tv, p, 0).r;
@@ -251,13 +260,16 @@ mod = ({context, t}) ->
       day = new Date(d0 + d * 86400000)
       date = "#{day.getUTCFullYear!}-#{pad day.getUTCMonth! + 1}-#{pad day.getUTCDate!}"
       season = 0.5 + 0.5 * Math.sin((d - 100) / 365 * 2 * Math.PI)
+      # 下雨只持續幾個小時 ( 整天都加的話, 縮小看會變成一條條橫切整張圖的亮線 )
       rain = r! < 0.12
+      rs = 2 + r! * 18
+      rd = 1.5 + r! * 3
       for m from 0 til 144
         h = m / 6
         dawn = Math.exp(-Math.pow((h - 5.5 + season) / 0.8, 2))
         dusk = Math.exp(-Math.pow((h - 19) / 1.5, 2)) * season
         night = if h > 20 or h < 4 => 0.35 * season else 0
-        v = 30 + 25 * dawn + 18 * dusk + 12 * night + 6 * r! + (if rain => 14 + 4 * r! else 0)
+        v = 30 + 25 * dawn + 18 * dusk + 12 * night + 6 * r! + (if rain => (14 + 4 * r!) * Math.exp(-Math.pow((h - rs) / rd, 2)) else 0)
         o = {}
         o[t \date] = date
         o[t \time] = "#{pad Math.floor(h)}:#{pad (m % 6) * 10}"
@@ -282,6 +294,8 @@ mod = ({context, t}) ->
     for k in <[xaxis yaxis]>
       c[k].baseline.show.default = false
       c[k].tick.inner.default = 3
+      # axis 算寬度時標題和刻度幾乎貼在一起 ( 日期這類長標籤看得出重疊 ), 這裡多留一點
+      c[k].caption.padding.default = 5
     c
   ) chart.utils.config.from({
     preset: \default
