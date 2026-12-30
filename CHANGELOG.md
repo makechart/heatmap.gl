@@ -1,5 +1,10 @@
 # Change Logs
 
+## v0.0.3
+
+ - `zoom.overview` ( default on ): once zoomed in, a minimap of the whole grid shows in the lower right corner with the visible part framed and the rest dimmed. Click it to move the frame there, drag the frame to pan, double click to reset. Hidden while the whole grid is in view
+ - declares `parseRows: false`, so @plotdb/chart >= 3.22.0 no longer builds one object per row that this chart never used ( 2M rows: ~0.8s and ~240MB less on every parse ). Older cores ignore it
+
 ## v0.0.2
 
  - cell gap is computed in device pixels with cell edges rounded to whole pixels, so every gap has the same width ( before, at some sizes only some cell boundaries got a gap, which looked like thin seams )
