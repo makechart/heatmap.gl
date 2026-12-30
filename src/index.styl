@@ -47,6 +47,15 @@
   z-index: 2
   font: inherit
   font-size: .8em
+/* 小地圖 ( 放大後才出現 ), 在 svg 之上才收得到滑鼠 */
+.pdl-layout > [data-type=render] > canvas.heatmap-gl-overview
+  position: absolute
+  z-index: 2
+  display: none
+  cursor: move
+  touch-action: none
+  border: 1px solid rgba(0,0,0,.4)
+  box-shadow: 0 1px 4px rgba(0,0,0,.25)
 .pdl-cell[data-name=fields] > div
   height: 1.8em
 

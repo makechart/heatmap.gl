@@ -322,6 +322,7 @@ mod = ({context, t}) ->
     zoom:
       enabled: type: \boolean, default: true, desc: {en: "wheel or pinch to zoom, drag to pan, double click to reset", "zh-TW": "滾輪或雙指縮放、拖拉平移、雙擊還原"}
       axis: type: \choice, values: <[both x y]>, default: \both, desc: {en: "which axes zoom", "zh-TW": "縮放哪個方向"}
+      overview: type: \boolean, default: true, desc: {en: "once zoomed in, show the whole grid in the lower right corner with the visible part framed; click or drag it to move around", "zh-TW": "放大後在右下角顯示全圖，框出目前看得到的範圍；點或拖拉可以移動"}
     sort:
       x:
         by: type: \choice, values: <[data name value]>, default: \data, desc: {en: "order of the columns: data keeps the order they first appear, name sorts by name, value by the column total", "zh-TW": "欄的順序：data 照資料中出現的順序，name 依名稱，value 依整欄的總和"}
@@ -357,6 +358,7 @@ mod = ({context, t}) ->
       @_field = +@select.value
       @resize!
       @render!
+    @ov = @root.querySelector \canvas.heatmap-gl-overview
     @gl = try gl-new @canvas catch e => null
     if !@gl => @ctx2d = @canvas.getContext \2d
     @win = null
@@ -376,7 +378,7 @@ mod = ({context, t}) ->
     @tip = new chart.utils.tip {
       root: @root
       accessor: ({evt}) ~>
-        d = if @_drag => null else @local.at evt
+        d = if @_drag or @_ovdrag or evt.target == @ov => null else @local.at evt
         @local.hover d
         if !d => return null
         f = format.from(@cfg.tip.format or '.3s')
@@ -427,6 +429,33 @@ mod = ({context, t}) ->
       @local.set-win [cx - (cx - x0) * kx, cy - (cy - y0) * ky, cx + (x1 - cx) * kx, cy + (y1 - cy) * ky]
     ), {passive: false}
 
+    # 小地圖: 按在框內就拖著框走 ( 保持按下的位置 ), 按在框外先把框移到那裡
+    ovpos = (evt) ~>
+      r = @ov.getBoundingClientRect!
+      [(evt.clientX - r.left) / r.width * @xs.length, (evt.clientY - r.top) / r.height * @ys.length]
+    ovmove = (evt) ~>
+      [px, py] = ovpos evt
+      [ox, oy] = @_ovdrag
+      [x0, y0, x1, y1] = @win
+      [hw, hh] = [(x1 - x0) / 2, (y1 - y0) / 2]
+      [cx, cy] = [px - ox, py - oy]
+      @local.set-win [cx - hw, cy - hh, cx + hw, cy + hh]
+    @ov.addEventListener \pointerdown, (evt) ~>
+      if evt.button != 0 or !@win => return
+      evt.preventDefault!
+      evt.stopPropagation!
+      [px, py] = ovpos evt
+      [x0, y0, x1, y1] = @win
+      inside = px >= x0 and px <= x1 and py >= y0 and py <= y1
+      @_ovdrag = if inside => [px - (x0 + x1) / 2, py - (y0 + y1) / 2] else [0, 0]
+      try @ov.setPointerCapture evt.pointerId
+      ovmove evt
+    @ov.addEventListener \pointermove, (evt) ~> if @_ovdrag => ovmove evt
+    for e in <[pointerup pointercancel]> => @ov.addEventListener e, ~> @_ovdrag = null
+    @ov.addEventListener \dblclick, (evt) ~>
+      evt.stopPropagation!
+      @local.set-win null
+
   destroy: ->
     @tip.destroy!
     if @_raf => cancelAnimationFrame @_raf
@@ -436,6 +465,8 @@ mod = ({context, t}) ->
   interactions: -> click: @filter-dims!
   filter: (filters, internal) ->
 
+  # 核心不必替每列建物件 ( @data 留空, @plotdb/chart >= 3.22.0; 舊版核心忽略這個欄位, 照樣能畫 )
+  parse-rows: false
   # 不走 @data: 幾十萬列的物件太慢. 直接從 raw 依 binding 讀成 typed array
   parse: ->
     fs = @local.fields!
@@ -612,6 +643,7 @@ mod = ({context, t}) ->
     if @gl => @local.upload!
     else @local.paint!
     @local.draw!
+    @local.overview!
     @local.draw-scale!
 
   local:
@@ -636,6 +668,7 @@ mod = ({context, t}) ->
         @_raf = null
         @local.axes!
         @local.draw!
+        @local.overview-frame!
 
     # 滑鼠所在的格子
     at: (evt) ->
@@ -771,6 +804,75 @@ mod = ({context, t}) ->
       e = @_ecol
       gl.uniform4f u.empty, e.0 / 255, e.1 / 255, e.2 / 255, e.3 / 255
       gl.drawArrays gl.TRIANGLE_STRIP, 0, 4
+
+    # 小地圖的底圖: 全圖縮成 view 的大小乘上 k, 每個像素取它中心落在的那一格 ( 幾百萬格也只算幾萬個像素 )
+    overview: ->
+      c = @ov
+      @_ovimg = null
+      [nx, ny] = [@xs.length, @ys.length]
+      if !(@cfg.zoom.enabled and @cfg.zoom.overview != false and nx and ny and @tv and @ta) =>
+        c.style.display = \none
+        return
+      box = @layout.get-box \view
+      k = Math.min(0.3, 160 / Math.max(box.width, box.height, 1))
+      [w, h] = [Math.round(box.width * k), Math.round(box.height * k)]
+      if w < 32 or h < 32 => return c.style.display = \none
+      dpr = window.devicePixelRatio or 1
+      [pw, ph] = [Math.round(w * dpr), Math.round(h * dpr)]
+      img = document.createElement \canvas
+      img <<< width: pw, height: ph
+      ctx = img.getContext \2d
+      data = ctx.createImageData pw, ph
+      d = data.data
+      e = @_ecol
+      for j from 0 til ph
+        cy = Math.min(ny - 1, Math.floor((j + 0.5) / ph * ny))
+        for i from 0 til pw
+          cx = Math.min(nx - 1, Math.floor((i + 0.5) / pw * nx))
+          q = cy * nx + cx
+          t = @tv[q]
+          a = @ta[q] / 255
+          o = (j * pw + i) * 4
+          if t < 0 => [d[o], d[o + 1], d[o + 2], d[o + 3]] = [e.0, e.1, e.2, e.3 * a]
+          else
+            l = Math.round(t * 255) * 4
+            [d[o], d[o + 1], d[o + 2], d[o + 3]] = [@_lut[l], @_lut[l + 1], @_lut[l + 2], 255 * a]
+      ctx.putImageData data, 0, 0
+      @_ovimg = img
+      c <<< width: pw, height: ph
+      c.style <<< width: "#{w}px", height: "#{h}px", left: "#{Math.round(box.x + box.width - w - 8)}px", top: "#{Math.round(box.y + box.height - h - 8)}px"
+      @local.overview-frame!
+
+    # 小地圖上的框. 看得到全圖時不顯示
+    overview-frame: ->
+      c = @ov
+      if !(@_ovimg and @win) => return
+      [nx, ny] = [@xs.length, @ys.length]
+      [x0, y0, x1, y1] = @win
+      eps = 1e-6
+      if x0 <= eps and y0 <= eps and x1 >= nx - eps and y1 >= ny - eps => return c.style.display = \none
+      c.style.display = \block
+      [w, h] = [c.width, c.height]
+      ctx = c.getContext \2d
+      ctx.clearRect 0, 0, w, h
+      ctx.fillStyle = \#fff
+      ctx.fillRect 0, 0, w, h
+      ctx.drawImage @_ovimg, 0, 0
+      [rx, ry, rw, rh] = [x0 / nx * w, y0 / ny * h, (x1 - x0) / nx * w, (y1 - y0) / ny * h]
+      # 框外調暗
+      ctx.fillStyle = 'rgba(0,0,0,0.35)'
+      ctx.beginPath!
+      ctx.rect 0, 0, w, h
+      ctx.rect rx, ry, rw, rh
+      ctx.fill \evenodd
+      dpr = window.devicePixelRatio or 1
+      # 框: 黑底白線, 太小時至少 4px 才看得到
+      [mw, mh] = [Math.max(rw, 4 * dpr), Math.max(rh, 4 * dpr)]
+      [mx, my] = [rx + (rw - mw) / 2, ry + (rh - mh) / 2]
+      for [col, lw] in [[\#000, 3], [\#fff, 1.5]]
+        ctx.strokeStyle = col
+        ctx.lineWidth = lw * dpr
+        ctx.strokeRect mx, my, mw, mh
 
     # 色條 ( 連續 / 分級; 雙極時標出中點 )
     draw-scale: ->

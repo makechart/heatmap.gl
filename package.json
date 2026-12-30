@@ -1,6 +1,6 @@
 {
   "name": "@makechart/heatmap.gl",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "WebGL heatmap for large grids ( millions of cells ), zoom and pan",
   "scripts": {
     "build": "./build",
